@@ -1,0 +1,165 @@
+name: Continuous 24/7 Bot Uptime & ntfy Monitor
+
+on:
+  schedule:
+    # Backup trigger every 6 hours in case a dispatch delay occurs
+    - cron: '0 */6 * * *'
+  workflow_dispatch: # Allows manual trigger anytime from GitHub Actions tab
+
+jobs:
+  monitor-and-notify:
+    runs-on: ubuntu-latest
+    # Hard stop at exactly 5 hours and 20 minutes (320 minutes)
+    timeout-minutes: 320
+
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Create & Execute Monitor Engine
+        run: |
+          cat << 'EOF' > inline_monitor.js
+          const https = require('https');
+
+          const TARGET_URL = 'https://jjjjjjjj-haps-leech-bot1.hf.space';
+          const NTFY_TOPIC = 'JAI_HO';
+          const PING_INTERVAL_MINUTES = 10;
+
+          const state = {
+            totalPings: 0,
+            successfulPings: 0,
+            failedPings: 0,
+            uptimeStreak: 0,
+            bestResponseTime: Infinity,
+            worstResponseTime: 0,
+            responseHistory: [],
+            startTime: Date.now()
+          };
+
+          function getStatusEmoji(status, latency) {
+            if (status < 200 || status >= 400) return '🔴 💥';
+            if (latency < 300) return '⚡ 🚀';
+            if (latency < 800) return '🟢 🏎️';
+            return '🟡 🐢';
+          }
+
+          const quotes = [
+            "Servers don't sleep, and neither does this bot! 🤖",
+            "Uptime is life, latency is just a number. ⚡",
+            "Leech engine running smoothly in the cloud! ☁️",
+            "Keeping HuggingFace spaces awake, 24/7! 🚀",
+            "Zero downtime, maximum performance! 🔥"
+          ];
+
+          function getRandomQuote() {
+            return quotes[Math.floor(Math.random() * quotes.length)];
+          }
+
+          function formatDuration(ms) {
+            const seconds = Math.floor((ms / 1000) % 60);
+            const minutes = Math.floor((ms / (1000 * 60)) % 60);
+            const hours = Math.floor((ms / (1000 * 60 * 60)) % 24);
+            const days = Math.floor(ms / (1000 * 60 * 60 * 24));
+            return `${days}d ${hours}h ${minutes}m ${seconds}s`;
+          }
+
+          function getAverageLatency() {
+            if (state.responseHistory.length === 0) return 0;
+            const sum = state.responseHistory.reduce((a, b) => a + b, 0);
+            return Math.round(sum / state.responseHistory.length);
+          }
+
+          function sendNtfyNotification(title, message, priority = 'default', tags = []) {
+            const req = https.request(`https://ntfy.sh/${NTFY_TOPIC}`, {
+              method: 'POST',
+              headers: {
+                'Title': title,
+                'Priority': priority,
+                'Tags': tags.join(','),
+                'Click': TARGET_URL,
+                'Content-Type': 'text/plain'
+              }
+            });
+
+            req.on('error', (err) => console.error(`[ntfy Error]: ${err.message}`));
+            req.write(message);
+            req.end();
+          }
+
+          function pingAndNotify() {
+            const startTime = Date.now();
+            state.totalPings++;
+
+            const req = https.get(TARGET_URL, (res) => {
+              const latency = Date.now() - startTime;
+              const statusCode = res.statusCode;
+              const isSuccess = statusCode >= 200 && statusCode < 400;
+
+              state.responseHistory.push(latency);
+              if (state.responseHistory.length > 20) state.responseHistory.shift();
+              if (latency < state.bestResponseTime) state.bestResponseTime = latency;
+              if (latency > state.worstResponseTime) state.worstResponseTime = latency;
+
+              if (isSuccess) {
+                state.successfulPings++;
+                state.uptimeStreak++;
+              } else {
+                state.failedPings++;
+                state.uptimeStreak = 0;
+              }
+
+              const uptimePercentage = ((state.successfulPings / state.totalPings) * 100).toFixed(1);
+              const emoji = getStatusEmoji(statusCode, latency);
+
+              const title = `${emoji} Bot Status: ${isSuccess ? 'ACTIVE' : 'WARNING'} (${statusCode})`;
+              const body = [
+                `🌐 Target: ${TARGET_URL}`,
+                `⏱️ Latency: ${latency}ms (Avg: ${getAverageLatency()}ms)`,
+                `📊 Uptime Score: ${uptimePercentage}% (${state.successfulPings}/${state.totalPings})`,
+                `🔥 Streak: ${state.uptimeStreak} checks`,
+                `⚡ Range: ${state.bestResponseTime}ms (Best) | ${state.worstResponseTime}ms (Peak)`,
+                `⏳ Current Run Time: ${formatDuration(Date.now() - state.startTime)}`,
+                ``,
+                `💬 "${getRandomQuote()}"`
+              ].join('\n');
+
+              const tags = isSuccess ? ['robot', 'white_check_mark', 'zap'] : ['warning', 'x'];
+              sendNtfyNotification(title, body, isSuccess ? 'default' : 'high', tags);
+
+              console.log(`[${new Date().toLocaleTimeString()}] Checked ${TARGET_URL} -> Status: ${statusCode} (${latency}ms)`);
+            });
+
+            req.on('error', (err) => {
+              state.failedPings++;
+              state.uptimeStreak = 0;
+
+              const title = `🔴 CRITICAL: Bot Down!`;
+              const body = `⚠️ Connection failed to Hugging Face Space!\n🌐 Target: ${TARGET_URL}\n❌ Error: ${err.message}`;
+              sendNtfyNotification(title, body, 'urgent', ['rotating_light', 'skull']);
+              console.error(`[${new Date().toLocaleTimeString()}] ❌ Failed: ${err.message}`);
+            });
+
+            req.end();
+          }
+
+          // Initial ping on start
+          pingAndNotify();
+
+          // Ping every 10 minutes
+          setInterval(pingAndNotify, PING_INTERVAL_MINUTES * 60 * 1000);
+          EOF
+
+          node inline_monitor.js
+
+      - name: Auto-Relaunch Next 5:20 Cycle
+        if: always() # Triggers automatically when timeout kills the step above
+        run: |
+          echo "🔄 5:20 Timeout Reached! Triggering new GitHub Actions run..."
+          curl -X POST \
+            -H "Authorization: token ${{ secrets.PAT_TOKEN }}" \
+            -H "Accept: application/vnd.github.v3+json" \
+            https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep_alive.yml/dispatches \
+            -d '{"ref":"main"}'
+            
